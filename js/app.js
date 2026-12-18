@@ -9,7 +9,7 @@ import {
   readPacket, encodePacket, decodePacket, closeConnection,
 } from './net.js'
 
-const page = document.body.dataset.page || 'feed'
+let page = document.body.dataset.page || 'feed'
 const $ = selector => document.querySelector(selector)
 const $$ = selector => [...document.querySelectorAll(selector)]
 const on = (selector, event, fn) => { const el = $(selector); if (el) el.addEventListener(event, fn) }
@@ -262,7 +262,12 @@ const handlers = {
         state.pendingOffer = null
       }
       state.connections.set(conn.info?.fingerprint, conn)
-      if (location.search) history.replaceState(null, '', location.pathname)
+      if (page === 'peers' && location.search) {
+        const clean = new URL(location.href)
+        clean.search = ''
+        clean.hash = ''
+        history.replaceState(null, '', clean.href)
+      }
       await send(conn, 'hello', { profile: await publicProfile(), posts: state.posts.filter(p => p.author === myId()) })
       await send(conn, 'peers', { peers: Object.values(state.peers).map(p => ({ id: p.fingerprint, name: p.name, handle: p.handle })) })
       renderAll()
@@ -493,14 +498,7 @@ async function setNewKey(jwk) {
 
 /* events */
 
-function bindEvents() {
-  window.addEventListener('beforeunload', event => {
-    if (state.connections.size || state.halfOpen.size || state.pendingOffer) {
-      event.preventDefault()
-      event.returnValue = ''
-    }
-  })
-
+function bindPageEvents() {
   on('#theme-toggle', 'click', () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
     document.documentElement.dataset.theme = next
@@ -656,7 +654,69 @@ function bindEvents() {
     location.reload()
   })
 
-  document.addEventListener('click', event => {
+}
+
+function download(filename, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.append(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+/* routing: swap pages without reloading so live connections survive */
+
+function isRoutableLink(link) {
+  if (!link || link.target === '_blank' || link.hasAttribute('download') || link.dataset.noRouter !== undefined) return false
+  const href = link.getAttribute('href') || ''
+  if (!href || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('tel:')) return false
+  const url = new URL(href, location.href)
+  return url.origin === location.origin && /\.(?:html?|php)$/.test(url.pathname)
+}
+
+async function navigate(target, push = true) {
+  const url = new URL(target, location.href)
+  if (url.origin !== location.origin) {
+    window.open(url.href, '_blank', 'noopener')
+    return
+  }
+  try {
+    const response = await fetch(url.href, { cache: 'no-store' })
+    if (!response.ok) throw new Error('page not found')
+    const doc = new DOMParser().parseFromString(await response.text(), 'text/html')
+    document.title = doc.title
+    document.body.innerHTML = doc.body.innerHTML
+    page = doc.body.dataset.page || 'feed'
+    if (push) history.pushState({ page }, '', url.href)
+    bindPageEvents()
+    renderAll()
+    const anchor = decodeURIComponent(url.hash.slice(1))
+    if (anchor) document.getElementById(anchor)?.scrollIntoView()
+    await processLinks()
+  } catch (err) {
+    toast(err.message)
+  }
+}
+
+function bindGlobal() {
+  window.addEventListener('beforeunload', event => {
+    if (state.connections.size || state.halfOpen.size || state.pendingOffer) {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+  })
+  window.addEventListener('popstate', () => navigate(location.href, false))
+
+  document.addEventListener('click', async event => {
+    const link = event.target.closest('a')
+    if (isRoutableLink(link)) {
+      event.preventDefault()
+      await navigate(link.href)
+      return
+    }
     const target = event.target.closest('button, a')
     if (!target) return
     if (target.dataset.disconnect) {
@@ -685,37 +745,30 @@ function bindEvents() {
   })
 }
 
-function download(filename, text) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.append(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+async function processLinks() {
+  if (page !== 'peers') return
+  const params = new URLSearchParams(location.search)
+  const connect = params.get('connect') || params.get('invite')
+  const reply = params.get('reply') || params.get('answer')
+  const offer = params.get('offer') || ''
+  const to = params.get('to') || ''
+  try {
+    if (connect) await answerConnectLink(connect, params.get('from') || '')
+    else if (reply) await handleReplyLink(reply, offer, to)
+  } catch (err) {
+    setStatus('#signal-status', err.message, true)
+  }
 }
 
 /* boot */
 
 async function init() {
   document.documentElement.dataset.theme = load(KEYS.theme, 'light')
-  bindEvents()
+  bindGlobal()
+  bindPageEvents()
   renderAll()
   await verifyAll()
-  if (page === 'peers') {
-    const params = new URLSearchParams(location.search)
-    const connect = params.get('connect') || params.get('invite')
-    const reply = params.get('reply') || params.get('answer')
-    const offer = params.get('offer') || ''
-    const to = params.get('to') || ''
-    try {
-      if (connect) await answerConnectLink(connect, params.get('from') || '')
-      else if (reply) await handleReplyLink(reply, offer, to)
-    } catch (err) {
-      setStatus('#signal-status', err.message, true)
-    }
-  }
+  await processLinks()
 }
 
 init()

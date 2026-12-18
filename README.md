@@ -16,7 +16,7 @@ Peer-to-peer microblog. The static page is hosted on GitHub Pages; posts and ide
 3. Friend opens it → gets a reply link → sends it back.
 4. Paste the reply link on your peers page (or open it in the same browser). Connected.
 
-Keep the connect tab open until the reply arrives. Refreshing drops active links; `beforeunload` warns you.
+Pages swap without a reload, so connections stay live while you move between feed, peers and settings. Refreshing drops active links; `beforeunload` warns you.
 
 ## notes
 
