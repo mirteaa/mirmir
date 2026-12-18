@@ -11,7 +11,7 @@ Peer-to-peer microblog. The static page is hosted on GitHub Pages; posts and ide
 
 ## use
 
-1. Open the site → settings → **new key**.
+1. Open the site → **make account** (settings → make account).
 2. peers → **create connect link** → post it anywhere.
 3. Friend opens it → gets a reply link → sends it back.
 4. Paste the reply link on your peers page (or open it in the same browser). Connected.

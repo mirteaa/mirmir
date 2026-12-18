@@ -180,11 +180,16 @@ function renderFeed() {
 
   $('#side-peer-count').textContent = String(state.connections.size)
   $('#side-post-count').textContent = String(state.posts.length)
-  $('#side-identity').textContent = state.identity.fingerprint ? shortFingerprint(myId()) : 'no key yet'
+  const hasKey = !!state.identity.fingerprint
+  $('#start-title').textContent = hasKey ? 'you' : 'start here'
+  $('#side-identity').textContent = hasKey ? shortFingerprint(myId()) : 'make your key first'
+  $('#start-action').textContent = hasKey ? 'settings →' : 'make account'
+  $('#start-action').href = hasKey ? 'settings.html' : 'settings.html#key'
 }
 
 function renderPeers() {
   if (page !== 'peers') return
+  $('#onboarding').hidden = !!state.identity.fingerprint
   const peers = Object.values(state.peers)
   $('#peer-list').innerHTML = peers.length ? peers.map(peer => {
     const stateText = state.connections.has(peer.fingerprint) ? 'connected' : 'offline'

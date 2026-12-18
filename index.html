@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>mirmir</title>
   <link rel="stylesheet" href="styles.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌿</text></svg>">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <script type="module" src="js/app.js"></script>
 </head>
 <body data-page="feed">
@@ -40,10 +40,10 @@
     </section>
 
     <aside class="column side">
-      <div class="card">
-        <h2>you</h2>
+      <div class="card onboarding-card" id="start-card">
+        <h2 id="start-title">start</h2>
         <p id="side-identity" class="muted">no key yet</p>
-        <a class="button button-ghost button-block" href="settings.html">settings →</a>
+        <a id="start-action" class="button button-accent button-block" href="settings.html#key">make account</a>
       </div>
       <div class="card">
         <h2>network</h2>

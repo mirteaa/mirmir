@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>mirmir · peers</title>
   <link rel="stylesheet" href="styles.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌿</text></svg>">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <script type="module" src="js/app.js"></script>
 </head>
 <body data-page="peers">
@@ -25,23 +25,33 @@
     <section class="column main">
       <h1>peers</h1>
 
-      <div class="card">
-        <h2>connect</h2>
-        <div class="button-row">
-          <button class="button button-accent" id="make-connect" type="button">create connect link</button>
-        </div>
+      <div id="onboarding" class="card onboarding-card" hidden>
+        <h2>first</h2>
+        <p>make your key</p>
+        <a class="button button-accent button-large" href="settings.html#key">make account</a>
+      </div>
+
+      <div class="card step-card">
+        <div class="step-head"><span class="step-num">1</span><h2>make your connect link</h2></div>
+        <p class="small muted">send this link to anyone you want to connect with</p>
+        <button class="button button-accent button-large" id="make-connect" type="button">make connect link</button>
         <div id="link-box" class="link-box" hidden>
-          <label for="link-value">link</label>
+          <label for="link-value">your connect link — send this</label>
           <input id="link-value" type="text" readonly>
           <div class="button-row">
             <button class="button button-ghost button-small" id="open-link" type="button">open</button>
             <button class="button button-ghost button-small" id="copy-link" type="button">copy</button>
           </div>
         </div>
-        <label class="field-label" for="reply-url">reply link from a peer</label>
+      </div>
+
+      <div class="card step-card">
+        <div class="step-head"><span class="step-num">2</span><h2>paste their reply</h2></div>
+        <p class="small muted">they open your link and send back a reply link</p>
+        <label class="field-label" for="reply-url">reply link</label>
         <input id="reply-url" type="text" placeholder="https://…/?reply=…">
         <div class="button-row">
-          <button class="button button-ghost" id="use-reply" type="button">connect</button>
+          <button class="button button-accent button-large" id="use-reply" type="button">connect</button>
         </div>
         <p id="signal-status" class="status-line" role="status"></p>
       </div>
@@ -60,8 +70,8 @@
         <button class="button button-ghost button-block" id="copy-my-id" type="button">copy</button>
       </div>
       <div class="card">
-        <h2>links</h2>
-        <p class="small muted">post your connect link. open the reply link they send back. keep the connect tab open.</p>
+        <h2>which link?</h2>
+        <p class="small muted"><strong>connect link</strong> → you send it<br><strong>reply link</strong> → they send it back<br><strong>paste reply</strong> → connected</p>
       </div>
     </aside>
   </main>
