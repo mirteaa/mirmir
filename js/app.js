@@ -5,12 +5,14 @@ import {
   verifyProfile, encryptKey, decryptKey,
 } from './crypto.js'
 import {
-  createConnection, openInitiatorChannel, finishOffer, finishAnswer, completeOffer,
-  makePacket, readPacket, encodePacket, decodePacket, closeConnection,
+  createInvite, answerInvite, completeInvite, acceptAnswer,
+  readPacket, encodePacket, decodePacket, closeConnection,
 } from './net.js'
 
+const page = document.body.dataset.page || 'feed'
 const $ = selector => document.querySelector(selector)
 const $$ = selector => [...document.querySelectorAll(selector)]
+const on = (selector, event, fn) => { const el = $(selector); if (el) el.addEventListener(event, fn) }
 
 const state = {
   identity: { ...DEFAULT_IDENTITY, ...load(KEYS.identity, {}) },
@@ -23,30 +25,25 @@ const state = {
   stars: new Set(load(KEYS.stars, [])),
   verification: new Map(),
   connections: new Map(),
-  pending: null,
+  halfOpen: new Set(),
+  pendingOffer: null,
   onlyStarred: false,
   verifiedOnly: false,
   tag: null,
-  peerView: null,
-  view: 'timeline',
 }
 
 const myId = () => state.identity.fingerprint || 'local'
 const postKey = post => `${post.author}|${post.id}`
-let cachedKeyPromise = null
+let cachedKey = null
 
 async function key() {
-  if (!state.privateJwk) throw new Error('Generate a signing key in Settings first.')
-  if (!cachedKeyPromise) cachedKeyPromise = importPrivate(state.privateJwk)
-  return cachedKeyPromise
+  if (!state.privateJwk) throw new Error('make a key in settings first')
+  if (!cachedKey) cachedKey = importPrivate(state.privateJwk)
+  return cachedKey
 }
 
-/* ---------- small helpers ---------- */
-
 function esc(value) {
-  return String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[char])
+  return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 }
 
 function linkify(text) {
@@ -63,15 +60,16 @@ function timeAgo(iso) {
   for (const [unit, size] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) {
     if (Math.abs(seconds) >= size) return rtf.format(Math.round(seconds / size), unit)
   }
-  return 'just now'
+  return 'now'
 }
 
 function toast(message) {
   const el = $('#toast')
+  if (!el) return
   el.textContent = message
   el.hidden = false
   clearTimeout(toast.timer)
-  toast.timer = setTimeout(() => { el.hidden = true }, 4500)
+  toast.timer = setTimeout(() => { el.hidden = true }, 4000)
 }
 
 function setStatus(selector, message, isError = false) {
@@ -81,21 +79,13 @@ function setStatus(selector, message, isError = false) {
   el.classList.toggle('has-error', isError)
 }
 
-function setSignalStatus(message, isError = false) {
-  setStatus('#signal-status', message, isError)
-}
-
 async function copy(text, label) {
   try {
     await navigator.clipboard.writeText(text)
-    toast(`${label} copied.`)
+    toast(`${label} copied`)
   } catch {
-    toast('Clipboard unavailable — select and copy it manually.')
+    toast('clipboard unavailable')
   }
-}
-
-function initials(name) {
-  return String(name || '?').trim().slice(0, 2).toUpperCase() || '?'
 }
 
 function avatar(profile, large = false) {
@@ -103,17 +93,16 @@ function avatar(profile, large = false) {
   if (profile?.avatar && /^https?:\/\//.test(profile.avatar)) {
     return `<img class="${cls}" src="${esc(profile.avatar)}" alt="" loading="lazy">`
   }
-  return `<span class="${cls}" aria-hidden="true">${esc(initials(profile?.name || profile?.handle))}</span>`
+  return `<span class="${cls}" aria-hidden="true">${esc(String(profile?.name || profile?.handle || '?').slice(0, 2).toUpperCase())}</span>`
 }
 
 function shortId(author) {
   if (author === myId()) return state.identity.handle ? `@${state.identity.handle}` : 'you'
   const peer = state.peers[author]
-  if (peer?.handle) return `@${peer.handle}`
-  return shortFingerprint(author)
+  return peer?.handle ? `@${peer.handle}` : shortFingerprint(author)
 }
 
-/* ---------- verification ---------- */
+/* verification */
 
 function candidateKeys(author) {
   const keys = []
@@ -129,9 +118,7 @@ async function verifyOne(post) {
   if (!post.sig) return 'unsigned'
   const keys = candidateKeys(post.author)
   if (!keys.length) return 'nokey'
-  for (const jwk of keys) {
-    if (await verifyPostSig(post, jwk)) return 'verified'
-  }
+  for (const jwk of keys) if (await verifyPostSig(post, jwk)) return 'verified'
   return 'invalid'
 }
 
@@ -142,210 +129,150 @@ async function verifyAll() {
   renderAll()
 }
 
-const BADGES = {
-  verified: ['✓ Verified', 'is-verified'],
-  unsigned: ['Unsigned', ''],
-  invalid: ['⚠ Bad signature', 'is-warning'],
-  nokey: ['No key', ''],
-  error: ['Not checked', ''],
-}
-
 function badge(status) {
-  const [label, cls] = BADGES[status] || BADGES.error
-  return `<span class="verify-badge ${cls}">${label}</span>`
+  if (status === 'verified') return '<span class="verify-badge is-verified">✓ verified</span>'
+  if (status === 'invalid') return '<span class="verify-badge is-warning">bad signature</span>'
+  if (status === 'unsigned') return '<span class="verify-badge">unsigned</span>'
+  if (status === 'nokey') return '<span class="verify-badge">no key</span>'
+  return '<span class="verify-badge">uncheckable</span>'
 }
 
-/* ---------- rendering ---------- */
+/* rendering */
 
 function renderPost(post) {
   const mine = post.author === myId()
   const profile = mine ? state.identity : state.peers[post.author]
-  const name = mine ? (state.identity.name || 'You') : (profile?.name || shortId(post.author))
-  const handle = mine ? (state.identity.handle ? `@${state.identity.handle}` : 'you') : shortId(post.author)
-  const status = state.verification.get(postKey(post)) || 'error'
-  const key = postKey(post)
-  const isStarred = state.stars.has(key)
-  const reply = post.replyTo
-    ? `<div class="reply-to">↳ replying to <a href="#post-${esc(post.replyTo)}">${esc(String(post.replyTo).slice(0, 24))}</a></div>`
-    : ''
+  const name = mine ? (state.identity.name || 'you') : (profile?.name || shortId(post.author))
+  const status = state.verification.get(postKey(post)) || 'uncheckable'
+  const star = state.stars.has(postKey(post))
 
-  return `<article class="post" id="post-${esc(post.id)}">
+  return `<article class="post">
     <div class="post-head">
       ${avatar(profile)}
       <div class="post-author">
-        <a class="author-link" href="#/peer/${encodeURIComponent(post.author)}">
-          <span class="author-name">${esc(name)}</span>
-        </a>
-        <div><span class="author-handle">${esc(handle)}</span><span class="post-time">${esc(timeAgo(post.createdAt))}</span></div>
+        <a href="peer.html?id=${encodeURIComponent(post.author)}"><span class="author-name">${esc(name)}</span></a>
+        <div><span class="author-handle">${esc(shortId(post.author))}</span><span class="post-time">${esc(timeAgo(post.createdAt))}</span></div>
       </div>
       <span class="spacer"></span>
       ${badge(status)}
     </div>
-    ${reply}
     <p class="post-body">${linkify(post.text)}</p>
     <div class="post-foot">
-      <button class="star-button ${isStarred ? 'is-starred' : ''}" type="button" data-star="${esc(key)}"
-        aria-pressed="${isStarred}" title="Star locally">${isStarred ? '★' : '☆'} <span>${isStarred ? 'Starred' : 'Star'}</span></button>
-      ${post.tags?.length ? post.tags.map(tag => `<a href="#" class="pill pill-outline" data-tag="#${esc(tag)}">#${esc(tag)}</a>`).join('') : ''}
-      <span class="spacer"></span>
-      <span class="small muted">${mine ? 'on this device' : 'received via WebRTC'}</span>
+      <button class="star-button ${star ? 'is-starred' : ''}" data-star="${esc(postKey(post))}" aria-pressed="${star}">${star ? '★' : '☆'}</button>
+      ${post.tags?.length ? post.tags.map(t => `<a href="#" class="pill" data-tag="#${esc(t)}">#${esc(t)}</a>`).join('') : ''}
     </div>
   </article>`
 }
 
-function visiblePosts() {
+function renderFeed() {
+  if (page !== 'feed') return
   let posts = [...state.posts].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-  if (state.onlyStarred) posts = posts.filter(post => state.stars.has(postKey(post)))
-  if (state.verifiedOnly) posts = posts.filter(post => state.verification.get(postKey(post)) === 'verified')
-  if (state.tag) posts = posts.filter(post =>
-    post.tags?.some(tag => `#${tag.toLowerCase()}` === state.tag.toLowerCase()) ||
-    post.text.toLowerCase().includes(state.tag.toLowerCase()))
-  return posts
-}
+  if (state.onlyStarred) posts = posts.filter(p => state.stars.has(postKey(p)))
+  if (state.verifiedOnly) posts = posts.filter(p => state.verification.get(postKey(p)) === 'verified')
+  if (state.tag) posts = posts.filter(p => p.tags?.some(t => `#${t.toLowerCase()}` === state.tag.toLowerCase()) || p.text.toLowerCase().includes(state.tag.toLowerCase()))
 
-function renderTimeline() {
   const banner = $('#tag-banner')
-  if (state.tag) {
-    banner.hidden = false
-    banner.innerHTML = `Showing <strong>${esc(state.tag)}</strong> <button class="button button-ghost button-small" type="button" data-clear-tag>Clear</button>`
-  } else {
-    banner.hidden = true
-  }
+  banner.hidden = !state.tag
+  if (state.tag) banner.innerHTML = `${esc(state.tag)} <button class="button button-ghost button-small" data-clear-tag>clear</button>`
 
-  const posts = visiblePosts()
-  $('#timeline-status').textContent =
-    `${posts.length} murmur${posts.length === 1 ? '' : 's'} stored · ${state.connections.size} live connection${state.connections.size === 1 ? '' : 's'}`
+  setStatus('#timeline-status', `${posts.length} posts · ${state.connections.size} connected`)
+  $('#timeline').innerHTML = posts.length ? posts.map(renderPost).join('') : '<div class="empty"><strong>empty</strong>write a post or connect a peer</div>'
 
-  $('#timeline').innerHTML = posts.length
-    ? posts.map(renderPost).join('')
-    : `<div class="empty"><strong>Nothing here yet</strong>Write a murmur, or connect to a peer and exchange invites.</div>`
-}
-
-function renderSide() {
   $('#side-peer-count').textContent = String(state.connections.size)
   $('#side-post-count').textContent = String(state.posts.length)
-  const name = state.identity.name || state.identity.handle
-  $('#side-identity').innerHTML = state.identity.fingerprint
-    ? `Posting as <strong>${esc(name || shortFingerprint(myId()))}</strong>.`
-    : 'Generate a key in Settings to get started.'
-  $('#my-fingerprint').textContent = shortFingerprint(myId())
-}
-
-function connectionState(id) {
-  const conn = state.connections.get(id)
-  if (!conn) return 'Offline'
-  if (conn.dc?.readyState === 'open') return 'Connected'
-  return conn.pc.connectionState || 'Connecting'
-}
-
-function peerRow(peer, connected) {
-  return `<div class="peer-row">
-    ${avatar(peer)}
-    <div class="peer-info">
-      <span class="peer-name">${esc(peer.name || shortFingerprint(peer.fingerprint))} ${peer.handle ? `<span class="muted">@${esc(peer.handle)}</span>` : ''}</span>
-      <span class="peer-url">${esc(shortFingerprint(peer.fingerprint))}</span>
-    </div>
-    <div class="peer-actions">
-      <span class="pill ${connected ? 'is-verified' : 'pill-outline'}">${esc(connectionState(peer.fingerprint))}</span>
-      ${connected ? `<button class="button button-danger button-small" type="button" data-disconnect="${esc(peer.fingerprint)}">Disconnect</button>` : ''}
-      <a class="button button-ghost button-small" href="#/peer/${encodeURIComponent(peer.fingerprint)}">View</a>
-    </div>
-  </div>`
+  $('#side-identity').textContent = state.identity.fingerprint ? shortFingerprint(myId()) : 'no key yet'
 }
 
 function renderPeers() {
+  if (page !== 'peers') return
   const peers = Object.values(state.peers)
-  $('#peer-list').innerHTML = peers.length
-    ? peers.map(peer => peerRow(peer, state.connections.has(peer.fingerprint))).join('')
-    : '<div class="empty"><strong>No peers yet</strong>Create an invite above and share the code.</div>'
+  $('#peer-list').innerHTML = peers.length ? peers.map(peer => {
+    const stateText = state.connections.has(peer.fingerprint) ? 'connected' : 'offline'
+    return `<div class="peer-row">
+      ${avatar(peer)}
+      <div class="peer-info">
+        <span class="peer-name">${esc(peer.name || shortFingerprint(peer.fingerprint))}</span>
+        <span class="peer-url">${esc(shortFingerprint(peer.fingerprint))}</span>
+      </div>
+      <span class="pill ${stateText === 'connected' ? 'is-verified' : ''}">${stateText}</span>
+      ${stateText === 'connected' ? `<button class="button button-danger button-small" data-disconnect="${esc(peer.fingerprint)}">drop</button>` : ''}
+      <a class="button button-ghost button-small" href="peer.html?id=${encodeURIComponent(peer.fingerprint)}">view</a>
+    </div>`
+  }).join('') : '<div class="empty">no peers</div>'
 
-  const hints = Object.values(state.peerHints).filter(hint => !state.peers[hint.id])
-  $('#peer-hints').innerHTML = hints.length
-    ? hints.map(hint => `<div class="peer-row">
-        ${avatar(hint)}
-        <div class="peer-info">
-          <span class="peer-name">${esc(hint.name || shortFingerprint(hint.id))}</span>
-          <span class="peer-url">${esc(shortFingerprint(hint.id))}</span>
-        </div>
-        <span class="small muted">Ask for an invite</span>
-      </div>`).join('')
-    : '<p class="small muted">No introductions yet.</p>'
+  const hints = Object.values(state.peerHints).filter(h => !state.peers[h.id])
+  $('#peer-hints').innerHTML = hints.length ? hints.map(h => `<div class="peer-row">
+    ${avatar(h)}<div class="peer-info"><span class="peer-name">${esc(h.name || shortFingerprint(h.id))}</span>
+    <span class="peer-url">${esc(shortFingerprint(h.id))}</span></div></div>`).join('') : '<p class="small muted">none</p>'
+  $('#my-fingerprint').textContent = shortFingerprint(myId())
 }
 
-function renderPeerView() {
-  const peer = state.peers[state.peerView]
+function renderPeerPage() {
+  if (page !== 'peer') return
+  const id = new URLSearchParams(location.search).get('id') || ''
+  const peer = state.peers[id]
   if (!peer) {
-    $('#peer-header').innerHTML = '<div class="empty"><strong>Unknown peer</strong>You have not connected with this fingerprint.</div>'
+    $('#peer-header').innerHTML = '<div class="empty">unknown peer</div>'
     $('#peer-feed').innerHTML = ''
-    setStatus('#peer-status', '', true)
     return
   }
-  const connected = state.connections.has(peer.fingerprint)
   $('#peer-header').innerHTML = `<div class="card profile-card">
     ${avatar(peer, true)}
-    <div class="profile-info">
+    <div>
       <h1>${esc(peer.name || shortFingerprint(peer.fingerprint))}</h1>
-      <div class="handle">${peer.handle ? `@${esc(peer.handle)} · ` : ''}<span class="muted">${esc(shortFingerprint(peer.fingerprint))}</span></div>
+      <div class="handle">${peer.handle ? `@${esc(peer.handle)} · ` : ''}${esc(shortFingerprint(peer.fingerprint))}</div>
       ${peer.bio ? `<p class="bio">${esc(peer.bio)}</p>` : ''}
-      <p class="small muted">Key: <code>${esc(shortFingerprint(peer.fingerprint))}</code></p>
-      <p class="small">${connected ? 'Connected right now' : 'Offline — messages are stored locally'}</p>
     </div>
   </div>`
-  const posts = state.posts
-    .filter(post => post.author === peer.fingerprint)
-    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-  setStatus('#peer-status', `${posts.length} murmurs from this peer`)
-  $('#peer-feed').innerHTML = posts.length ? posts.map(renderPost).join('') : '<div class="empty">No murmurs received yet.</div>'
+  const posts = state.posts.filter(p => p.author === id).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+  setStatus('#peer-status', `${posts.length} posts`)
+  $('#peer-feed').innerHTML = posts.length ? posts.map(renderPost).join('') : '<div class="empty">no posts</div>'
 }
 
 function renderSettings() {
+  if (page !== 'settings') return
   const form = $('#identity-form')
-  for (const field of ['handle', 'name', 'bio', 'avatar']) {
-    form.elements[field].value = state.identity[field] || ''
-  }
-  const net = $('#network-form')
+  for (const field of ['handle', 'name', 'bio', 'avatar']) form.elements[field].value = state.identity[field] || ''
   $('#stun-enabled').checked = state.network.stun !== false
-  for (const field of ['turnUrl', 'turnUser', 'turnCredential']) {
-    net.elements[field].value = state.network[field] || ''
-  }
-  $('#key-status').innerHTML = state.privateJwk && state.identity.fingerprint
-    ? `<strong>Your signing key is ready.</strong><br><span class="muted">Fingerprint:</span>
-       <code>${esc(shortFingerprint(state.identity.fingerprint))}</code>`
-    : '<strong>No signing key yet.</strong> Generate one so peers can verify your murmurs.'
+  for (const field of ['turnUrl', 'turnUser', 'turnCredential']) $('#network-form').elements[field].value = state.network[field] || ''
+  $('#key-status').textContent = state.identity.fingerprint ? shortFingerprint(state.identity.fingerprint) : 'no key'
 }
 
 function renderAll() {
-  renderTimeline()
-  renderSide()
+  renderFeed()
   renderPeers()
-  if (state.view === 'peer') renderPeerView()
-  if (state.view === 'settings') renderSettings()
+  renderPeerPage()
+  renderSettings()
 }
 
-/* ---------- transport ---------- */
+/* transport */
 
 const handlers = {
   onChannel: (conn, dc) => {
     dc.onopen = async () => {
       registerPeer(conn)
-      setSignalStatus(`Connected to ${conn.info?.name || shortFingerprint(conn.info?.fingerprint)}.`)
-      await send(conn, 'hello', {
-        profile: await publicProfile(),
-        posts: state.posts.filter(post => post.author === myId()),
-      })
-      await send(conn, 'peers', { peers: Object.values(state.peers).map(peer => ({
-        id: peer.fingerprint, name: peer.name, handle: peer.handle,
-      })) })
-    }
-    dc.onmessage = event => handleMessage(conn, event.data)
-    dc.onclose = () => {
-      if (conn.info) state.connections.delete(conn.info.fingerprint)
+      state.halfOpen.delete(conn)
+      if (state.pendingOffer?.conn === conn) {
+        state.pendingOffer.channel.close()
+        state.pendingOffer = null
+      }
+      state.connections.set(conn.info?.fingerprint, conn)
+      if (location.search) history.replaceState(null, '', location.pathname)
+      await send(conn, 'hello', { profile: await publicProfile(), posts: state.posts.filter(p => p.author === myId()) })
+      await send(conn, 'peers', { peers: Object.values(state.peers).map(p => ({ id: p.fingerprint, name: p.name, handle: p.handle })) })
       renderAll()
     }
+    dc.onmessage = event => handleMessage(conn, event.data)
+    dc.onclose = () => { state.connections.delete(conn.info?.fingerprint); renderAll() }
   },
   onState: (conn, value) => {
-    if (['failed', 'disconnected', 'closed'].includes(value) && conn.info) {
-      state.connections.delete(conn.info.fingerprint)
+    if (['failed', 'disconnected', 'closed'].includes(value)) {
+      state.connections.delete(conn.info?.fingerprint)
+      state.halfOpen.delete(conn)
+      if (state.pendingOffer?.conn === conn) {
+        state.pendingOffer.channel.close()
+        state.pendingOffer = null
+      }
       renderAll()
     }
   },
@@ -361,25 +288,16 @@ async function send(conn, type, payload) {
 
 async function publicProfile() {
   const profile = {
-    name: state.identity.name || '',
-    handle: state.identity.handle || '',
-    bio: state.identity.bio || '',
-    avatar: state.identity.avatar || '',
-    publicKey: state.identity.publicKey,
-    fingerprint: myId(),
+    name: state.identity.name || '', handle: state.identity.handle || '',
+    bio: state.identity.bio || '', avatar: state.identity.avatar || '',
+    publicKey: state.identity.publicKey, fingerprint: myId(),
   }
   if (state.privateJwk) profile.signature = await signProfile(profile, await key())
   return profile
 }
 
 function infoFrom(packet) {
-  return {
-    id: packet.fingerprint,
-    fingerprint: packet.fingerprint,
-    name: packet.name,
-    handle: packet.handle,
-    publicKey: packet.publicKey,
-  }
+  return { id: packet.fingerprint, fingerprint: packet.fingerprint, name: packet.name, handle: packet.handle, publicKey: packet.publicKey }
 }
 
 function registerPeer(conn) {
@@ -387,12 +305,9 @@ function registerPeer(conn) {
   if (!info?.fingerprint || !info.publicKey) return
   const previous = state.peers[info.fingerprint] || {}
   const peer = { ...previous, ...info, lastSeen: new Date().toISOString(), history: previous.history || [] }
-  if (previous.publicKey && previous.fingerprint === info.fingerprint) {
-    peer.history = [...peer.history, previous.publicKey]
-  }
+  if (previous.publicKey) peer.history = [...peer.history, previous.publicKey]
   state.peers[info.fingerprint] = peer
   state.keys[info.fingerprint] = info.publicKey
-  state.connections.set(info.fingerprint, conn)
   save(KEYS.peers, state.peers)
   save(KEYS.keys, state.keys)
   verifyAll()
@@ -411,133 +326,137 @@ async function handleMessage(conn, raw) {
     if (profile.publicKey) {
       const check = { ...profile, publicKey: peer.publicKey, fingerprint: peer.fingerprint }
       if (!profile.signature || await verifyProfile(check, peer.publicKey)) {
-        Object.assign(peer, {
-          name: profile.name || peer.name,
-          handle: profile.handle || peer.handle,
-          bio: profile.bio || '',
-          avatar: profile.avatar || '',
-        })
+        Object.assign(peer, { name: profile.name || peer.name, handle: profile.handle || peer.handle, bio: profile.bio || '', avatar: profile.avatar || '' })
       }
     }
     save(KEYS.peers, state.peers)
     mergePosts(msg.payload?.posts, msg.from)
     renderAll()
-  } else if (msg.t === 'post') {
-    mergePosts([msg.payload?.post], msg.from)
-  } else if (msg.t === 'posts') {
-    mergePosts(msg.payload?.posts, msg.from)
-  } else if (msg.t === 'peers') {
+  } else if (msg.t === 'post') mergePosts([msg.payload?.post], msg.from)
+  else if (msg.t === 'posts') mergePosts(msg.payload?.posts, msg.from)
+  else if (msg.t === 'peers') {
     let changed = false
     for (const hint of msg.payload?.peers || []) {
       if (!hint?.id || hint.id === myId() || state.peers[hint.id] || state.peerHints[hint.id]) continue
       state.peerHints[hint.id] = { id: hint.id, name: hint.name, handle: hint.handle }
       changed = true
     }
-    if (changed) {
-      save(KEYS.peerHints, state.peerHints)
-      renderPeers()
-    }
+    if (changed) { save(KEYS.peerHints, state.peerHints); renderPeers() }
   }
 }
 
 function mergePosts(posts, expectedAuthor) {
   if (!Array.isArray(posts)) return
-  const byKey = new Map(state.posts.map(post => [postKey(post), post]))
+  const byKey = new Map(state.posts.map(p => [postKey(p), p]))
   let changed = false
   for (const post of posts) {
-    if (!post || typeof post !== 'object' || post.author !== expectedAuthor) continue
-    if (!post.id || typeof post.text !== 'string' || !post.createdAt) continue
-    const key = postKey(post)
-    if (byKey.has(key)) continue
-    byKey.set(key, post)
+    if (!post || post.author !== expectedAuthor || !post.id || typeof post.text !== 'string' || !post.createdAt) continue
+    if (byKey.has(postKey(post))) continue
+    byKey.set(postKey(post), post)
     changed = true
   }
-  if (!changed) return
-  state.posts = [...byKey.values()]
-  save(KEYS.posts, state.posts)
-  verifyAll()
+  if (changed) { state.posts = [...byKey.values()]; save(KEYS.posts, state.posts); verifyAll() }
 }
 
-/* ---------- signaling flow ---------- */
+/* links */
 
-function closePending() {
-  if (!state.pending) return
-  closeConnection(state.pending.conn)
-  state.pending = null
+function linkFor(params) {
+  const url = new URL(location.href)
+  url.search = ''
+  for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value)
+  return url.href
+}
+
+function showLink(url) {
+  const box = $('#link-box')
+  if (!box) return
+  box.hidden = false
+  $('#link-value').value = url
 }
 
 function requireIdentity() {
-  if (!state.privateJwk || !state.identity.publicKey) {
-    throw new Error('Generate a signing key in Settings before connecting.')
+  if (!state.privateJwk || !state.identity.publicKey) throw new Error('make a key in settings first')
+}
+
+async function makeInvite() {
+  requireIdentity()
+  if (state.pendingOffer) {
+    closeConnection(state.pendingOffer.conn)
+    state.pendingOffer.channel.close()
   }
+  const { conn, packet } = await createInvite(state.network, state.identity, await key(), handlers)
+  const token = uid()
+  const channel = new BroadcastChannel('mirmir-handshake')
+  channel.onmessage = async event => {
+    const data = event.data
+    if (data?.type !== 'answer' || data.token !== token) return
+    try {
+      const answer = await readPacket(decodePacket(data.code))
+      conn.info = infoFrom(answer)
+      await acceptAnswer(conn, answer)
+      state.halfOpen.add(conn)
+      state.pendingOffer = null
+      channel.close()
+      setStatus('#signal-status', 'connecting…')
+    } catch (err) {
+      setStatus('#signal-status', err.message, true)
+    }
+  }
+  state.pendingOffer = { conn, token, channel }
+  state.halfOpen.add(conn)
+  showLink(linkFor({ invite: encodePacket(packet), from: token }))
+  setStatus('#signal-status', 'invite link ready')
 }
 
-async function startOffer() {
+async function answerInviteLink(code, to = '') {
   requireIdentity()
-  closePending()
-  setSignalStatus('Creating invite…')
-  const conn = createConnection(state.network, handlers)
-  openInitiatorChannel(conn, handlers)
-  state.pending = { role: 'initiator', conn }
-  const sdp = await finishOffer(conn)
-  const packet = await makePacket('offer', sdp, state.identity, await key())
-  $('#signal-output').value = encodePacket(packet)
-  setSignalStatus('Invite ready. Send this code to a friend, paste their answer, then click Complete connection.')
+  const offer = await readPacket(decodePacket(code))
+  const { conn, packet } = await answerInvite(offer, state.network, infoFrom(offer), state.identity, await key(), handlers)
+  state.halfOpen.add(conn)
+  const params = { answer: encodePacket(packet), offer: code }
+  if (to) params.to = to
+  showLink(linkFor(params))
+  setStatus('#signal-status', 'answer link ready — send it back')
 }
 
-async function answerOffer() {
+async function completeAnswerLink(answerCode, offerCode, to = '') {
   requireIdentity()
-  const offer = await readPacket(decodePacket($('#signal-input').value))
-  closePending()
-  setSignalStatus('Preparing answer…')
-  const conn = createConnection(state.network, handlers)
-  conn.info = infoFrom(offer)
-  state.pending = { role: 'answerer', conn }
-  const sdp = await finishAnswer(conn, offer.sdp)
-  const packet = await makePacket('answer', sdp, state.identity, await key())
-  $('#signal-output').value = encodePacket(packet)
-  setSignalStatus('Answer ready. Send this code back to the person who invited you.')
+  const answer = await readPacket(decodePacket(answerCode))
+  await readPacket(decodePacket(offerCode))
+  if (to && typeof BroadcastChannel !== 'undefined') {
+    const channel = new BroadcastChannel('mirmir-handshake')
+    channel.postMessage({ type: 'answer', token: to, code: answerCode })
+    setTimeout(() => channel.close(), 500)
+    setStatus('#signal-status', 'answer sent — switch back to the invite tab')
+    return
+  }
+  const offer = await readPacket(decodePacket(offerCode))
+  const conn = await completeInvite(offer, answer, state.network, infoFrom(answer), handlers)
+  state.halfOpen.add(conn)
+  setStatus('#signal-status', 'connecting…')
 }
 
-async function completeAnswer() {
-  requireIdentity()
-  if (state.pending?.role !== 'initiator') throw new Error('Create an invite first, then paste the answer here.')
-  const answer = await readPacket(decodePacket($('#signal-input').value))
-  state.pending.conn.info = infoFrom(answer)
-  setSignalStatus('Connecting…')
-  await completeOffer(state.pending.conn, answer.sdp)
-}
-
-/* ---------- posts and keys ---------- */
+/* posts and keys */
 
 async function addPost(text) {
   const body = text.trim()
   if (!body) return
   const post = {
-    id: uid(),
-    author: myId(),
-    text: body,
-    createdAt: new Date().toISOString(),
-    replyTo: null,
-    tags: [...new Set((body.match(/#[\p{L}\p{N}_-]+/gu) || []).map(tag => tag.slice(1)))].slice(0, 10),
+    id: uid(), author: myId(), text: body, createdAt: new Date().toISOString(), replyTo: null,
+    tags: [...new Set((body.match(/#[\p{L}\p{N}_-]+/gu) || []).map(t => t.slice(1)))].slice(0, 10),
   }
   post.sig = await signPost(post, await key())
   state.posts.push(post)
   save(KEYS.posts, state.posts)
   await verifyAll()
-
   let sent = 0
-  for (const conn of state.connections.values()) {
-    if (await send(conn, 'post', { post })) sent++
-  }
-  toast(sent ? `Murmur saved and sent to ${sent} peer${sent === 1 ? '' : 's'}.` : 'Murmur saved locally. It will sync when you connect.')
+  for (const conn of state.connections.values()) if (await send(conn, 'post', { post })) sent++
+  toast(sent ? `sent to ${sent} peer${sent === 1 ? '' : 's'}` : 'saved locally')
 }
 
 async function reSignOwnPosts() {
   const k = await key()
-  for (const post of state.posts) {
-    if (post.author === myId()) post.sig = await signPost(post, k)
-  }
+  for (const post of state.posts) if (post.author === myId()) post.sig = await signPost(post, k)
   save(KEYS.posts, state.posts)
   await verifyAll()
 }
@@ -549,58 +468,43 @@ async function setNewKey(jwk) {
   state.privateJwk = jwk
   state.identity.publicKey = publicFromPrivate(jwk)
   state.identity.fingerprint = await fingerprint(state.identity.publicKey)
-  if (oldId && oldId !== state.identity.fingerprint) {
-    closePending()
-    for (const conn of state.connections.values()) closeConnection(conn)
-    state.connections.clear()
-  }
+  if (state.pendingOffer) { state.pendingOffer.channel.close(); state.pendingOffer = null }
+  for (const conn of [...state.halfOpen, ...state.connections.values()]) closeConnection(conn)
+  state.halfOpen.clear()
+  state.connections.clear()
+  cachedKey = null
   save(KEYS.privateKey, state.privateJwk)
   save(KEYS.keys, state.keys)
   save(KEYS.identity, state.identity)
-  cachedKeyPromise = null
   await reSignOwnPosts()
   renderSettings()
 }
 
-/* ---------- routing ---------- */
-
-function route() {
-  const hash = location.hash.replace(/^#\/?/, '')
-  let active = 'timeline'
-  if (hash.startsWith('peer/')) {
-    active = 'peer'
-    try { state.peerView = decodeURIComponent(hash.slice(5)) } catch { state.peerView = '' }
-  } else if (hash === 'discover') active = 'discover'
-  else if (hash === 'settings') active = 'settings'
-  state.view = active
-
-  $$('.view').forEach(view => { view.hidden = view.id !== `view-${active}` })
-  $$('[data-nav]').forEach(link => link.classList.toggle('is-active', link.dataset.nav === active))
-  if (active === 'peer') renderPeerView()
-  if (active === 'settings') renderSettings()
-  if (active === 'discover') renderPeers()
-}
-
-/* ---------- events ---------- */
+/* events */
 
 function bindEvents() {
-  window.addEventListener('hashchange', route)
+  window.addEventListener('beforeunload', event => {
+    if (state.connections.size || state.halfOpen.size || state.pendingOffer) {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+  })
 
-  $('#theme-toggle').addEventListener('click', () => {
+  on('#theme-toggle', 'click', () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
     document.documentElement.dataset.theme = next
     save(KEYS.theme, next)
   })
 
   const dialog = $('#compose-dialog')
-  const openCompose = () => { dialog.showModal(); $('#compose-text').focus() }
-  $('#compose-open').addEventListener('click', openCompose)
-  $('#compose-prompt-button').addEventListener('click', openCompose)
-  $('#compose-close').addEventListener('click', () => dialog.close())
-  $('#compose-text').addEventListener('input', event => {
+  const openCompose = () => { dialog?.showModal(); $('#compose-text')?.focus() }
+  on('#compose-open', 'click', openCompose)
+  on('#compose-prompt-button', 'click', openCompose)
+  on('#compose-close', 'click', () => dialog?.close())
+  on('#compose-text', 'input', event => {
     $('#char-count').textContent = `${280 - event.target.value.length} left`
   })
-  $('#compose-form').addEventListener('submit', async event => {
+  on('#compose-form', 'submit', async event => {
     event.preventDefault()
     const text = $('#compose-text').value
     dialog.close()
@@ -609,195 +513,189 @@ function bindEvents() {
     try { await addPost(text) } catch (err) { toast(err.message) }
   })
 
-  for (const [id, fn] of [['start-offer', startOffer], ['answer-offer', answerOffer], ['complete-answer', completeAnswer]]) {
-    $(`#${id}`).addEventListener('click', async () => {
-      try { await fn() } catch (err) { setSignalStatus(err.message || String(err), true) }
-    })
-  }
-  $('#copy-signal').addEventListener('click', () => copy($('#signal-output').value, 'Code'))
-  $('#copy-my-id').addEventListener('click', () => copy(state.identity.fingerprint, 'Fingerprint'))
+  on('#make-invite', 'click', async () => {
+    try { await makeInvite() } catch (err) { setStatus('#signal-status', err.message, true) }
+  })
+  on('#open-link', 'click', () => {
+    const url = $('#link-value').value
+    if (url) window.open(url, '_blank', 'noopener')
+  })
+  on('#copy-link', 'click', () => copy($('#link-value').value, 'link'))
+  on('#copy-my-id', 'click', () => copy(state.identity.fingerprint, 'id'))
+  on('#use-link', 'click', () => {
+    const raw = $('#incoming-link').value.trim()
+    try {
+      const url = new URL(raw)
+      if (url.origin !== location.origin) throw new Error('link must be for this site')
+      window.open(url.href, '_blank', 'noopener')
+    } catch (err) { setStatus('#signal-status', err.message, true) }
+  })
 
-  $('#identity-form').addEventListener('submit', async event => {
+  on('#identity-form', 'submit', async event => {
     event.preventDefault()
-    const form = event.target
     for (const field of ['handle', 'name', 'bio', 'avatar']) {
-      state.identity[field] = form.elements[field].value.trim()
+      state.identity[field] = event.target.elements[field].value.trim()
     }
     save(KEYS.identity, state.identity)
     renderAll()
-    toast('Identity saved. Use “Share update with peers” to send it.')
+    toast('saved')
   })
-
-  $('#broadcast-profile').addEventListener('click', async () => {
+  on('#broadcast-profile', 'click', async () => {
     try {
       const profile = await publicProfile()
       let sent = 0
       for (const conn of state.connections.values()) if (await send(conn, 'hello', { profile, posts: [] })) sent++
-      toast(sent ? `Profile shared with ${sent} peer${sent === 1 ? '' : 's'}.` : 'No connected peers to share with.')
+      toast(sent ? `shared with ${sent}` : 'no peers connected')
     } catch (err) { toast(err.message) }
   })
 
-  $('#network-form').addEventListener('submit', event => {
+  on('#network-form', 'submit', event => {
     event.preventDefault()
-    const form = event.target
     state.network.stun = $('#stun-enabled').checked
-    for (const field of ['turnUrl', 'turnUser', 'turnCredential']) {
-      state.network[field] = form.elements[field].value.trim()
-    }
+    for (const field of ['turnUrl', 'turnUser', 'turnCredential']) state.network[field] = event.target.elements[field].value.trim()
     save(KEYS.network, state.network)
-    toast('Connection settings saved. New invites will use them.')
+    toast('saved')
   })
 
-  $('#generate-key').addEventListener('click', async () => {
-    if (state.privateJwk && !confirm('Replace your key? Your fingerprint changes and current connections will close.')) return
+  on('#generate-key', 'click', async () => {
+    if (state.privateJwk && !confirm('replace key? current connections close.')) return
     try {
       const material = await createKey()
       await setNewKey(material.privateJwk)
-      toast('New key created. Share your new fingerprint with your friends.')
+      toast('new key')
     } catch (err) { toast(err.message) }
   })
 
-  $('#download-key').addEventListener('click', async () => {
+  on('#download-key', 'click', async () => {
     try {
-      const blob = await encryptKey(state.privateJwk, $('#key-passphrase').value)
-      const text = JSON.stringify(blob, null, 2)
-      const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
-      const link = document.createElement('a')
-      link.href = url
-      link.download = 'murmur-key-backup.json'
-      document.body.append(link)
-      link.click()
-      link.remove()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-      toast('Encrypted key backup downloaded. Keep the passphrase separate.')
+      const text = JSON.stringify(await encryptKey(state.privateJwk, $('#key-passphrase').value), null, 2)
+      download('mirmir-key-backup.json', text)
+      toast('key backup downloaded')
     } catch (err) { toast(err.message) }
   })
 
-  $('#restore-key').addEventListener('change', async event => {
+  on('#restore-key', 'change', async event => {
     const file = event.target.files?.[0]
     if (!file) return
     try {
       const jwk = await decryptKey(JSON.parse(await file.text()), $('#key-passphrase').value)
       await setNewKey(jwk)
-      toast('Key restored. Share your fingerprint again so peers can verify it.')
-    } catch (err) { toast(err.message || String(err)) }
+      toast('key restored')
+    } catch (err) { toast(err.message) }
     event.target.value = ''
   })
 
-  $('#resign-posts').addEventListener('click', async () => {
-    try {
-      await reSignOwnPosts()
-      toast('Your local murmurs were re-signed.')
-    } catch (err) { toast(err.message) }
+  on('#resign-posts', 'click', async () => {
+    try { await reSignOwnPosts(); toast('re-signed') } catch (err) { toast(err.message) }
   })
 
-  $('#export-data').addEventListener('click', () => {
-    const backup = {
-      version: 2,
-      exportedAt: new Date().toISOString(),
-      identity: state.identity,
-      network: state.network,
-      posts: state.posts,
-      peers: state.peers,
-      peerHints: state.peerHints,
-      keys: state.keys,
-      stars: [...state.stars],
-      privateKey: state.privateJwk,
-      note: 'privateKey can sign as you. Keep this backup encrypted at rest.',
-    }
-    const text = JSON.stringify(backup, null, 2)
-    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'murmur-backup.json'
-    document.body.append(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  on('#export-data', 'click', () => {
+    download('mirmir-backup.json', JSON.stringify({
+      version: 2, identity: state.identity, network: state.network, posts: state.posts,
+      peers: state.peers, peerHints: state.peerHints, keys: state.keys,
+      stars: [...state.stars], privateKey: state.privateJwk,
+    }, null, 2))
   })
 
-  $('#import-data').addEventListener('change', async event => {
+  on('#import-data', 'change', async event => {
     const file = event.target.files?.[0]
     if (!file) return
     try {
       const data = JSON.parse(await file.text())
-      if (data.version !== 2) throw new Error('This backup is from an older version.')
-      if (!confirm('Replace local posts, peers, stars and signing key with this backup?')) return
-      for (const conn of state.connections.values()) closeConnection(conn)
+      if (data.version !== 2) throw new Error('old backup')
+      if (!confirm('replace local data?')) return
+      if (state.pendingOffer) { state.pendingOffer.channel.close(); state.pendingOffer = null }
+      for (const conn of [...state.halfOpen, ...state.connections.values()]) closeConnection(conn)
+      state.halfOpen.clear()
       state.connections.clear()
       state.identity = { ...DEFAULT_IDENTITY, ...data.identity }
       state.network = { ...DEFAULT_NETWORK, ...data.network }
       state.posts = Array.isArray(data.posts) ? data.posts : []
-      state.peers = data.peers && typeof data.peers === 'object' ? data.peers : {}
-      state.peerHints = data.peerHints && typeof data.peerHints === 'object' ? data.peerHints : {}
-      state.keys = data.keys && typeof data.keys === 'object' ? data.keys : {}
+      state.peers = data.peers || {}
+      state.peerHints = data.peerHints || {}
+      state.keys = data.keys || {}
       state.stars = new Set(Array.isArray(data.stars) ? data.stars : [])
       state.privateJwk = data.privateKey || null
-      cachedKeyPromise = null
+      cachedKey = null
       const values = {
-        [KEYS.identity]: state.identity,
-        [KEYS.network]: state.network,
-        [KEYS.posts]: state.posts,
-        [KEYS.peers]: state.peers,
-        [KEYS.peerHints]: state.peerHints,
-        [KEYS.keys]: state.keys,
-        [KEYS.stars]: [...state.stars],
-        [KEYS.privateKey]: state.privateJwk,
+        [KEYS.identity]: state.identity, [KEYS.network]: state.network, [KEYS.posts]: state.posts,
+        [KEYS.peers]: state.peers, [KEYS.peerHints]: state.peerHints, [KEYS.keys]: state.keys,
+        [KEYS.stars]: [...state.stars], [KEYS.privateKey]: state.privateJwk,
       }
-      for (const [key, value] of Object.entries(values)) save(key, value)
+      for (const [k, v] of Object.entries(values)) save(k, v)
       await verifyAll()
       renderSettings()
-      toast('Backup restored.')
-    } catch (err) {
-      toast(err.message || String(err))
-    }
+      toast('restored')
+    } catch (err) { toast(err.message) }
     event.target.value = ''
   })
 
-  $('#clear-data').addEventListener('click', () => {
-    if (!confirm('Delete all local Murmur data from this browser? Peers keep whatever you already sent them.')) return
-    Object.values(KEYS).forEach(key => localStorage.removeItem(key))
+  on('#clear-data', 'click', () => {
+    if (!confirm('clear everything in this browser?')) return
+    Object.values(KEYS).forEach(k => localStorage.removeItem(k))
     location.reload()
   })
 
-  document.addEventListener('click', async event => {
+  document.addEventListener('click', event => {
     const target = event.target.closest('button, a')
     if (!target) return
     if (target.dataset.disconnect) {
-      const id = target.dataset.disconnect
-      closeConnection(state.connections.get(id))
-      state.connections.delete(id)
+      closeConnection(state.connections.get(target.dataset.disconnect))
+      state.connections.delete(target.dataset.disconnect)
       renderAll()
-      toast('Disconnected.')
     } else if (target.dataset.clearTag !== undefined) {
       state.tag = null
-      renderTimeline()
+      renderFeed()
     } else if (target.dataset.tag) {
       event.preventDefault()
       state.tag = target.dataset.tag
-      renderTimeline()
+      renderFeed()
     } else if (target.dataset.filter) {
       state.verifiedOnly = target.dataset.filter === 'verified'
       state.onlyStarred = target.dataset.filter === 'starred'
       $$('[data-filter]').forEach(el => el.classList.toggle('is-active', el.dataset.filter === target.dataset.filter))
-      renderTimeline()
+      renderFeed()
     } else if (target.dataset.star) {
-      const key = target.dataset.star
-      if (state.stars.has(key)) state.stars.delete(key)
-      else state.stars.add(key)
+      const k = target.dataset.star
+      if (state.stars.has(k)) state.stars.delete(k)
+      else state.stars.add(k)
       save(KEYS.stars, [...state.stars])
-      renderTimeline()
+      renderFeed()
     }
   })
 }
 
-/* ---------- boot ---------- */
+function download(filename, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.append(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+/* boot */
 
 async function init() {
   document.documentElement.dataset.theme = load(KEYS.theme, 'light')
   bindEvents()
-  route()
+  renderAll()
   await verifyAll()
+  if (page === 'peers') {
+    const params = new URLSearchParams(location.search)
+    const invite = params.get('invite')
+    const answer = params.get('answer')
+    const offer = params.get('offer')
+    const to = params.get('to') || ''
+    try {
+      if (invite) await answerInviteLink(invite, params.get('from') || '')
+      else if (answer && offer) await completeAnswerLink(answer, offer, to)
+    } catch (err) {
+      setStatus('#signal-status', err.message, true)
+    }
+  }
 }
 
 init()

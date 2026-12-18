@@ -1,4 +1,4 @@
-const prefix = 'murmur.'
+const prefix = 'mirmir.'
 
 export const KEYS = {
   identity: prefix + 'identity',
@@ -44,7 +44,7 @@ export function save(key, value) {
   try {
     localStorage.setItem(key, JSON.stringify(value))
   } catch (err) {
-    console.warn('Murmur: could not save to localStorage', err)
+    console.warn('mirmir: could not save', err)
   }
 }
 

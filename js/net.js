@@ -1,5 +1,5 @@
-/* WebRTC transport. Signaling is manual: users copy/paste these opaque codes.
- * STUN only helps discover addresses; messages travel peer-to-peer over DTLS. */
+/* WebRTC transport with link-based, refresh-safe signaling.
+ * An invite link carries the offer; an answer link carries both packets. */
 
 import { base64url, b64ToBytes, fingerprint, signData, verifyData } from './crypto.js'
 
@@ -21,13 +21,12 @@ function config(network) {
   return { iceServers: servers }
 }
 
-export function createConnection(network, handlers = {}) {
+export function createConnection(network, handlers = {}, info = null) {
   if (typeof RTCPeerConnection === 'undefined') {
-    throw new Error('WebRTC is unavailable here. Open the page over https:// or localhost.')
+    throw new Error('WebRTC needs https:// or localhost.')
   }
   const pc = new RTCPeerConnection(config(network))
-  const conn = { pc, dc: null, info: null }
-
+  const conn = { pc, dc: null, info }
   pc.ondatachannel = event => {
     conn.dc = event.channel
     handlers.onChannel?.(conn, event.channel)
@@ -36,19 +35,16 @@ export function createConnection(network, handlers = {}) {
   return conn
 }
 
-export function openInitiatorChannel(conn, handlers = {}) {
-  const dc = conn.pc.createDataChannel('murmur', { ordered: true })
+function initiatorChannel(conn, handlers) {
+  const dc = conn.pc.createDataChannel('mirmir', { ordered: true })
   conn.dc = dc
   handlers.onChannel?.(conn, dc)
-  return dc
 }
 
 async function waitForIce(pc, timeout = 9000) {
   if (pc.iceGatheringState === 'complete') return
   await new Promise(resolve => {
-    const check = () => {
-      if (pc.iceGatheringState === 'complete') finish()
-    }
+    const check = () => { if (pc.iceGatheringState === 'complete') finish() }
     const timer = setTimeout(finish, timeout)
     function finish() {
       clearTimeout(timer)
@@ -59,21 +55,34 @@ async function waitForIce(pc, timeout = 9000) {
   })
 }
 
-export async function finishOffer(conn) {
+export async function createInvite(network, identity, privateKey, handlers) {
+  const conn = createConnection(network, handlers)
+  initiatorChannel(conn, handlers)
   await conn.pc.setLocalDescription(await conn.pc.createOffer())
   await waitForIce(conn.pc)
-  return conn.pc.localDescription.sdp
+  const packet = await makePacket('offer', conn.pc.localDescription.sdp, identity, privateKey)
+  return { conn, packet }
 }
 
-export async function finishAnswer(conn, offerSdp) {
-  await conn.pc.setRemoteDescription({ type: 'offer', sdp: offerSdp })
+export async function answerInvite(offer, network, info, identity, privateKey, handlers) {
+  const conn = createConnection(network, handlers, info)
+  await conn.pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp })
   await conn.pc.setLocalDescription(await conn.pc.createAnswer())
   await waitForIce(conn.pc)
-  return conn.pc.localDescription.sdp
+  const packet = await makePacket('answer', conn.pc.localDescription.sdp, identity, privateKey)
+  return { conn, packet }
 }
 
-export async function completeOffer(conn, answerSdp) {
-  await conn.pc.setRemoteDescription({ type: 'answer', sdp: answerSdp })
+export async function acceptAnswer(conn, answer) {
+  await conn.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp })
+}
+
+export async function completeInvite(offer, answer, network, info, handlers) {
+  const conn = createConnection(network, handlers, info)
+  initiatorChannel(conn, handlers)
+  await conn.pc.setLocalDescription({ type: 'offer', sdp: offer.sdp })
+  await conn.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp })
+  return conn
 }
 
 export async function makePacket(kind, sdp, identity, privateKey) {
@@ -91,12 +100,12 @@ export async function makePacket(kind, sdp, identity, privateKey) {
 
 export async function readPacket(packet) {
   if (!packet || packet.v !== 1 || !['offer', 'answer'].includes(packet.kind)) {
-    throw new Error('That is not a Murmur invite code.')
+    throw new Error('Not a mirmir link.')
   }
   const fp = await fingerprint(packet.publicKey)
-  if (!fp || fp !== packet.from) throw new Error('The key in the code does not match its sender ID.')
+  if (!fp || fp !== packet.from) throw new Error('Key and sender ID do not match.')
   const { sig, ...payload } = packet
-  if (!(await verifyData(payload, sig, packet.publicKey))) throw new Error('Invite signature is invalid.')
+  if (!(await verifyData(payload, sig, packet.publicKey))) throw new Error('Link signature is invalid.')
   return { ...packet, fingerprint: fp }
 }
 
@@ -106,12 +115,12 @@ export function encodePacket(packet) {
 
 export function decodePacket(text) {
   const clean = String(text || '').replace(/\s/g, '')
-  if (!clean) throw new Error('Paste an invite code first.')
+  if (!clean) throw new Error('No link code found.')
   try {
     const b64 = clean.replace(/-/g, '+').replace(/_/g, '/')
     return JSON.parse(new TextDecoder().decode(b64ToBytes(b64.padEnd(Math.ceil(b64.length / 4) * 4, '='))))
   } catch {
-    throw new Error('That code is damaged or incomplete.')
+    throw new Error('Link is damaged.')
   }
 }
 
