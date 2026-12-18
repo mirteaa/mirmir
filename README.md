@@ -12,11 +12,11 @@ Peer-to-peer microblog. The static page is hosted on GitHub Pages; posts and ide
 ## use
 
 1. Open the site → settings → **new key**.
-2. peers → **create invite link** → send the link.
-3. Friend opens it → gets an answer link → sends it back.
-4. Open the answer link. Connected.
+2. peers → **create connect link** → post it anywhere.
+3. Friend opens it → gets a reply link → sends it back.
+4. Paste the reply link on your peers page (or open it in the same browser). Connected.
 
-Keep the answer tab open until the other side connects. Refreshing a connected page drops the link; `beforeunload` warns you. Handshake links are self-contained, so a refresh during setup just regenerates them.
+Keep the connect tab open until the reply arrives. Refreshing drops active links; `beforeunload` warns you.
 
 ## notes
 

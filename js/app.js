@@ -378,7 +378,19 @@ function requireIdentity() {
   if (!state.privateJwk || !state.identity.publicKey) throw new Error('make a key in settings first')
 }
 
-async function makeInvite() {
+async function acceptReply(conn, code) {
+  const answer = await readPacket(decodePacket(code))
+  conn.info = infoFrom(answer)
+  await acceptAnswer(conn, answer)
+  state.halfOpen.add(conn)
+  if (state.pendingOffer?.conn === conn) {
+    state.pendingOffer.channel.close()
+    state.pendingOffer = null
+  }
+  setStatus('#signal-status', 'connecting…')
+}
+
+async function makeConnect() {
   requireIdentity()
   if (state.pendingOffer) {
     closeConnection(state.pendingOffer.conn)
@@ -389,47 +401,41 @@ async function makeInvite() {
   const channel = new BroadcastChannel('mirmir-handshake')
   channel.onmessage = async event => {
     const data = event.data
-    if (data?.type !== 'answer' || data.token !== token) return
-    try {
-      const answer = await readPacket(decodePacket(data.code))
-      conn.info = infoFrom(answer)
-      await acceptAnswer(conn, answer)
-      state.halfOpen.add(conn)
-      state.pendingOffer = null
-      channel.close()
-      setStatus('#signal-status', 'connecting…')
-    } catch (err) {
-      setStatus('#signal-status', err.message, true)
-    }
+    if (data?.type !== 'reply' || data.token !== token) return
+    try { await acceptReply(conn, data.code) } catch (err) { setStatus('#signal-status', err.message, true) }
   }
   state.pendingOffer = { conn, token, channel }
   state.halfOpen.add(conn)
-  showLink(linkFor({ invite: encodePacket(packet), from: token }))
-  setStatus('#signal-status', 'invite link ready')
+  showLink(linkFor({ connect: encodePacket(packet), from: token }))
+  setStatus('#signal-status', 'connect link ready')
 }
 
-async function answerInviteLink(code, to = '') {
+async function answerConnectLink(code, to = '') {
   requireIdentity()
   const offer = await readPacket(decodePacket(code))
   const { conn, packet } = await answerInvite(offer, state.network, infoFrom(offer), state.identity, await key(), handlers)
   state.halfOpen.add(conn)
-  const params = { answer: encodePacket(packet), offer: code }
+  const params = { reply: encodePacket(packet), offer: code }
   if (to) params.to = to
   showLink(linkFor(params))
-  setStatus('#signal-status', 'answer link ready — send it back')
+  setStatus('#signal-status', 'reply link ready — send it back')
 }
 
-async function completeAnswerLink(answerCode, offerCode, to = '') {
+async function handleReplyLink(replyCode, offerCode = '', to = '') {
   requireIdentity()
-  const answer = await readPacket(decodePacket(answerCode))
-  await readPacket(decodePacket(offerCode))
-  if (to && typeof BroadcastChannel !== 'undefined') {
-    const channel = new BroadcastChannel('mirmir-handshake')
-    channel.postMessage({ type: 'answer', token: to, code: answerCode })
-    setTimeout(() => channel.close(), 500)
-    setStatus('#signal-status', 'answer sent — switch back to the invite tab')
+  const answer = await readPacket(decodePacket(replyCode))
+  if (state.pendingOffer && to && state.pendingOffer.token === to) {
+    await acceptReply(state.pendingOffer.conn, replyCode)
     return
   }
+  if (to && typeof BroadcastChannel !== 'undefined') {
+    const channel = new BroadcastChannel('mirmir-handshake')
+    channel.postMessage({ type: 'reply', token: to, code: replyCode })
+    setTimeout(() => channel.close(), 500)
+    setStatus('#signal-status', 'reply sent — switch back to the connect tab')
+    return
+  }
+  if (!offerCode) throw new Error('open this link in the tab that made the connect link')
   const offer = await readPacket(decodePacket(offerCode))
   const conn = await completeInvite(offer, answer, state.network, infoFrom(answer), handlers)
   state.halfOpen.add(conn)
@@ -513,8 +519,8 @@ function bindEvents() {
     try { await addPost(text) } catch (err) { toast(err.message) }
   })
 
-  on('#make-invite', 'click', async () => {
-    try { await makeInvite() } catch (err) { setStatus('#signal-status', err.message, true) }
+  on('#make-connect', 'click', async () => {
+    try { await makeConnect() } catch (err) { setStatus('#signal-status', err.message, true) }
   })
   on('#open-link', 'click', () => {
     const url = $('#link-value').value
@@ -522,12 +528,21 @@ function bindEvents() {
   })
   on('#copy-link', 'click', () => copy($('#link-value').value, 'link'))
   on('#copy-my-id', 'click', () => copy(state.identity.fingerprint, 'id'))
-  on('#use-link', 'click', () => {
-    const raw = $('#incoming-link').value.trim()
+  on('#use-reply', 'click', async () => {
+    const raw = $('#reply-url').value.trim()
     try {
-      const url = new URL(raw)
-      if (url.origin !== location.origin) throw new Error('link must be for this site')
-      window.open(url.href, '_blank', 'noopener')
+      const url = new URL(raw, location.href)
+      const params = url.searchParams
+      const reply = params.get('reply') || params.get('answer')
+      const connect = params.get('connect') || params.get('invite')
+      if (reply) {
+        await handleReplyLink(reply, params.get('offer') || '', params.get('to') || params.get('from') || '')
+      } else if (connect) {
+        if (url.origin !== location.origin) throw new Error('link must be for this site')
+        window.open(url.href, '_blank', 'noopener')
+      } else {
+        throw new Error('not a mirmir link')
+      }
     } catch (err) { setStatus('#signal-status', err.message, true) }
   })
 
@@ -685,13 +700,13 @@ async function init() {
   await verifyAll()
   if (page === 'peers') {
     const params = new URLSearchParams(location.search)
-    const invite = params.get('invite')
-    const answer = params.get('answer')
-    const offer = params.get('offer')
+    const connect = params.get('connect') || params.get('invite')
+    const reply = params.get('reply') || params.get('answer')
+    const offer = params.get('offer') || ''
     const to = params.get('to') || ''
     try {
-      if (invite) await answerInviteLink(invite, params.get('from') || '')
-      else if (answer && offer) await completeAnswerLink(answer, offer, to)
+      if (connect) await answerConnectLink(connect, params.get('from') || '')
+      else if (reply) await handleReplyLink(reply, offer, to)
     } catch (err) {
       setStatus('#signal-status', err.message, true)
     }

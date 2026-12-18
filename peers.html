@@ -28,7 +28,7 @@
       <div class="card">
         <h2>connect</h2>
         <div class="button-row">
-          <button class="button button-accent" id="make-invite" type="button">create invite link</button>
+          <button class="button button-accent" id="make-connect" type="button">create connect link</button>
         </div>
         <div id="link-box" class="link-box" hidden>
           <label for="link-value">link</label>
@@ -38,10 +38,10 @@
             <button class="button button-ghost button-small" id="copy-link" type="button">copy</button>
           </div>
         </div>
-        <label class="field-label" for="incoming-link">link from a peer</label>
-        <input id="incoming-link" type="text" placeholder="https://…/?invite=…">
+        <label class="field-label" for="reply-url">reply link from a peer</label>
+        <input id="reply-url" type="text" placeholder="https://…/?reply=…">
         <div class="button-row">
-          <button class="button button-ghost" id="use-link" type="button">open link</button>
+          <button class="button button-ghost" id="use-reply" type="button">connect</button>
         </div>
         <p id="signal-status" class="status-line" role="status"></p>
       </div>
@@ -61,7 +61,7 @@
       </div>
       <div class="card">
         <h2>links</h2>
-        <p class="small muted">send the link to a peer. they open it, send back the answer link, you open that. keep both tabs open until connected.</p>
+        <p class="small muted">post your connect link. open the reply link they send back. keep the connect tab open.</p>
       </div>
     </aside>
   </main>
