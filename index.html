@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Murmur — a peer-to-peer microblog that runs entirely in the browser. No server, no feeds on a platform, just browsers talking to browsers.">
+  <meta name="color-scheme" content="light dark">
+  <title>Murmur · p2p microblog</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🐦</text></svg>">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/timeline" aria-label="Murmur home">
+      <span class="brand-mark" aria-hidden="true">m</span>
+      <span class="brand-text">murmur<small>browser to browser</small></span>
+    </a>
+
+    <nav class="nav" aria-label="Main navigation">
+      <a href="#/timeline" data-nav="timeline">Timeline</a>
+      <a href="#/discover" data-nav="discover">Peers</a>
+      <a href="#/settings" data-nav="settings">Settings</a>
+    </nav>
+
+    <div class="topbar-actions">
+      <button id="theme-toggle" class="icon-button" type="button" title="Toggle theme" aria-label="Toggle color theme">◐</button>
+      <button id="compose-open" class="button button-accent button-small" type="button">New murmur</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- TIMELINE -->
+    <section id="view-timeline" class="view layout" aria-labelledby="timeline-heading">
+      <div class="column column-main">
+        <div class="compose-prompt">
+          <span class="avatar avatar-placeholder" aria-hidden="true">✎</span>
+          <button id="compose-prompt-button" type="button">What's on your mind?</button>
+        </div>
+
+        <div class="feed-toolbar">
+          <h1 id="timeline-heading">Timeline</h1>
+          <div class="feed-controls">
+            <div class="segmented" role="group" aria-label="Filter timeline">
+              <button type="button" class="segment is-active" data-filter="all">All</button>
+              <button type="button" class="segment" data-filter="verified">Verified</button>
+              <button type="button" class="segment" data-filter="starred">Starred</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tag-banner" class="tag-banner" hidden></div>
+        <div id="timeline-status" class="status-line" role="status" aria-live="polite"></div>
+        <div id="timeline" class="feed" aria-live="polite"></div>
+      </div>
+
+      <aside class="column column-side">
+        <div class="card side-card">
+          <h2>Your corner</h2>
+          <p class="muted" id="side-identity">Generate a key in Settings to get started.</p>
+          <a class="button button-ghost button-block" href="#/settings">Edit identity →</a>
+        </div>
+
+        <div class="card side-card">
+          <h2>Network</h2>
+          <p class="muted"><strong id="side-peer-count">0</strong> peers connected</p>
+          <p class="small"><span id="side-post-count">0</span> murmurs stored locally</p>
+          <a class="button button-ghost button-block" href="#/discover">Connect peers →</a>
+        </div>
+
+        <div class="card side-card">
+          <h2>How this works</h2>
+          <p class="small">Your browser connects directly to your friends' browsers with WebRTC. Murmurs travel over encrypted data channels. There is no server holding your posts, no feed algorithm, and no platform account.</p>
+          <p class="small">The page you're reading came from a static host (GitHub Pages is fine), but that host never sees who you talk to or what you write.</p>
+        </div>
+      </aside>
+    </section>
+
+    <!-- PEERS / CONNECT -->
+    <section id="view-discover" class="view layout" hidden aria-labelledby="discover-heading">
+      <div class="column column-main">
+        <h1 id="discover-heading">Peers</h1>
+        <p class="muted">Connections are made browser-to-browser. To connect, one of you creates an invite code and the other answers it. Send the codes through any channel you already trust — the code contains the other person's public key fingerprint.</p>
+
+        <div class="card setup-card">
+          <h2>Connect to a peer</h2>
+          <ol class="steps small">
+            <li>Click <strong>Create invite</strong>. Copy the code and send it to your friend.</li>
+            <li>Your friend pastes it below, clicks <strong>Answer invite</strong>, and sends the answer code back.</li>
+            <li>Paste the answer below and click <strong>Complete connection</strong>.</li>
+          </ol>
+          <div class="button-row">
+            <button class="button button-accent" type="button" id="start-offer">Create invite</button>
+            <button class="button button-ghost" type="button" id="answer-offer">Answer pasted invite</button>
+            <button class="button button-ghost" type="button" id="complete-answer">Complete with answer</button>
+          </div>
+          <p id="signal-status" class="small signal-status" role="status" aria-live="polite">No connection in progress.</p>
+          <label class="signal-label" for="signal-output">Code to send</label>
+          <textarea id="signal-output" rows="4" spellcheck="false" placeholder="Your invite or answer code appears here."></textarea>
+          <div class="button-row">
+            <button class="button button-ghost button-small" type="button" id="copy-signal">Copy code</button>
+          </div>
+          <label class="signal-label" for="signal-input">Code from your peer</label>
+          <textarea id="signal-input" rows="4" spellcheck="false" placeholder="Paste an invite here to answer it, or an answer here to finish connecting."></textarea>
+        </div>
+
+        <h2 class="section-heading">Connected peers</h2>
+        <div id="peer-list" class="peer-list"></div>
+
+        <h2 class="section-heading">Peers your friends know</h2>
+        <p class="small muted">Names shared by connected peers. You still need to exchange an invite code with each one.</p>
+        <div id="peer-hints" class="peer-list"></div>
+      </div>
+
+      <aside class="column column-side">
+        <div class="card side-card">
+          <h2>Your identity</h2>
+          <p class="small">Other people verify you by your key fingerprint, not by a username. Share it through a channel you trust.</p>
+          <p class="small"><code id="my-fingerprint">—</code></p>
+          <button class="button button-ghost button-block" type="button" id="copy-my-id">Copy my fingerprint</button>
+        </div>
+        <div class="card side-card">
+          <h2>No middleman</h2>
+          <p class="small">STUN servers help browsers discover their public addresses; they never see your messages. WebRTC encrypts the data channel itself. If a network blocks direct connections, you can add your own TURN relay in Settings — that would relay traffic, so choose someone you trust.</p>
+        </div>
+      </aside>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="view-settings" class="view layout" hidden aria-labelledby="settings-heading">
+      <div class="column column-main">
+        <h1 id="settings-heading">Settings</h1>
+
+        <form id="identity-form" class="card settings-card">
+          <h2>Your identity</h2>
+          <p class="small muted">Shared with peers when you connect. Your identity is really your signing key; the name and handle are labels.</p>
+          <div class="field-grid">
+            <label>Handle<input name="handle" type="text" placeholder="yourhandle" maxlength="40"></label>
+            <label>Display name<input name="name" type="text" placeholder="Your name" maxlength="80"></label>
+            <label class="field-wide">Bio<textarea name="bio" rows="2" maxlength="240" placeholder="A few words about you"></textarea></label>
+            <label class="field-wide">Avatar URL<input name="avatar" type="url" placeholder="https://…/avatar.png"></label>
+          </div>
+          <div class="button-row">
+            <button class="button button-accent" type="submit">Save identity</button>
+            <button class="button button-ghost" type="button" id="broadcast-profile">Share update with peers</button>
+          </div>
+        </form>
+
+        <div class="card settings-card" id="crypto-card">
+          <h2>Cryptographic identity</h2>
+          <p class="small muted">Murmur signs every murmur with a key generated in your browser. Peers verify each signature against the public key exchanged during the invite, and check the fingerprint you share with them out of band.</p>
+          <p class="small" id="key-status" role="status" aria-live="polite"></p>
+          <label class="crypto-pass">Backup passphrase<input id="key-passphrase" type="password" placeholder="Used to encrypt your key backup" autocomplete="new-password"></label>
+          <div class="button-row">
+            <button class="button button-accent" type="button" id="generate-key">Generate new key</button>
+            <button class="button button-ghost" type="button" id="download-key">Download encrypted key</button>
+            <label class="button button-ghost file-button">Restore key<input id="restore-key" type="file" accept="application/json,.json" hidden></label>
+            <button class="button button-ghost" type="button" id="resign-posts">Re-sign local murmurs</button>
+          </div>
+          <p class="small muted">Changing keys gives you a new fingerprint. Existing peers will need a fresh invite. Keep your encrypted backup: losing the private key means losing that identity.</p>
+        </div>
+
+        <form id="network-form" class="card settings-card">
+          <h2>Connection settings</h2>
+          <p class="small muted">Public STUN servers are on by default. They only help find addresses; no messages pass through them. Leave TURN empty unless direct connections fail on your network.</p>
+          <label class="check-line"><input id="stun-enabled" type="checkbox" checked> Use public STUN servers</label>
+          <div class="field-grid">
+            <label class="field-wide">TURN server (optional)<input name="turnUrl" type="text" placeholder="turn:turn.example.com:3478"></label>
+            <label>TURN username<input name="turnUser" type="text" placeholder="optional"></label>
+            <label>TURN credential<input name="turnCredential" type="password" placeholder="optional"></label>
+          </div>
+          <button class="button button-accent" type="submit">Save connection settings</button>
+          <p class="small muted">Applies to new connections. Existing links stay as they are.</p>
+        </form>
+
+        <div class="card settings-card">
+          <h2>Your data</h2>
+          <p class="small muted">Posts, peers, stars and keys live in this browser only. Download a backup before clearing data or switching devices.</p>
+          <div class="button-row">
+            <button class="button button-ghost" type="button" id="export-data">Download backup</button>
+            <label class="button button-ghost file-button">Import backup<input id="import-data" type="file" accept="application/json,.json" hidden></label>
+            <button class="button button-danger" type="button" id="clear-data">Clear local data</button>
+          </div>
+        </div>
+      </div>
+
+      <aside class="column column-side">
+        <div class="card side-card">
+          <h2>Good to know</h2>
+          <ul class="steps small">
+            <li>Connections do not survive a page reload — exchange invite codes again after restarting.</li>
+            <li>Murmurs your peers sent stay on your device even while they're offline.</li>
+            <li>There is no global directory. You build your network by exchanging invites.</li>
+          </ul>
+        </div>
+        <div class="card side-card">
+          <h2>What's verified</h2>
+          <p class="small">A signature proves a murmur came from the private key matching the public key you received in the invite. It does not prove the key belongs to a particular human — compare fingerprints out of band for that.</p>
+        </div>
+      </aside>
+    </section>
+
+    <!-- SINGLE PEER -->
+    <section id="view-peer" class="view layout" hidden aria-labelledby="peer-heading">
+      <div class="column column-main">
+        <div id="peer-header"></div>
+        <h1 id="peer-heading" class="sr-only">Peer profile</h1>
+        <div id="peer-status" class="status-line" role="status" aria-live="polite"></div>
+        <div id="peer-feed" class="feed"></div>
+      </div>
+      <aside class="column column-side">
+        <div class="card side-card">
+          <h2>Direct connection</h2>
+          <p class="small">These murmurs were received from this peer's browser over WebRTC and stored locally. They aren't fetched from a platform.</p>
+          <a class="button button-ghost button-block" href="#/discover">Back to peers →</a>
+        </div>
+      </aside>
+    </section>
+  </main>
+
+  <dialog id="compose-dialog" class="dialog">
+    <form id="compose-form" class="dialog-inner">
+      <div class="dialog-head">
+        <h2>New murmur</h2>
+        <button id="compose-close" class="icon-button" type="button" aria-label="Close">✕</button>
+      </div>
+      <label class="sr-only" for="compose-text">Your murmur</label>
+      <textarea id="compose-text" rows="5" maxlength="280" placeholder="Say something small…" required autofocus></textarea>
+      <div class="dialog-foot">
+        <span id="char-count" class="small muted">280 left</span>
+        <button class="button button-accent" type="submit">Broadcast</button>
+      </div>
+      <p class="small muted" id="compose-hint">Saved to your browser and sent to every connected peer right away. It stays on your device even if nobody is online.</p>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
